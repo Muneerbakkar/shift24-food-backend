@@ -4,7 +4,7 @@ import dotenv from 'dotenv';
 import cookieParser from 'cookie-parser';
 import session from 'express-session';
 import MongoStore from 'connect-mongo';
-import { connectDB, isConnectedToDb } from './config/db';
+import { connectDB, isConnectedToDb, getLastDbFailure } from './config/db';
 import { backfillSubscriptionCoordinates } from './controllers/subscriptionController';
 
 import authRoutes from './routes/authRoutes';
@@ -224,7 +224,10 @@ app.get('/api/health', (req, res) => {
     status: 'ok',
     online: true,
     dbConnected,
-    configured: missingConfig.length === 0
+    configured: missingConfig.length === 0,
+    // Only present when the database is unreachable, so a failing deployment
+    // reports why (e.g. IP_NOT_ALLOWED) instead of just dbConnected: false.
+    ...(dbConnected ? {} : { dbFailure: getLastDbFailure() })
   });
 });
 

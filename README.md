@@ -97,3 +97,17 @@ Once configured, `GET /api/health` returns:
 If configuration is missing, the API answers with a readable
 `503 SERVER_MISCONFIGURED` JSON body instead of the opaque platform error.
 
+### `dbConnected: false` (plans/orders return 503)
+
+The app is up but cannot reach MongoDB. While disconnected, `/api/health`
+includes a `dbFailure` code:
+
+| Code | Meaning | Fix |
+| --- | --- | --- |
+| `IP_NOT_ALLOWED` | Atlas network access denies Vercel's egress IPs | Atlas → Network Access → add `0.0.0.0/0` |
+| `AUTH_FAILED` | Wrong database user or password | Re-copy the credentials from Atlas |
+| `DNS_LOOKUP_FAILED` | Cluster host cannot be resolved | Check `MONGODB_URI` for typos |
+| `INVALID_URI` | Value is not a valid `mongodb://`/`mongodb+srv://` URI | Re-paste the connection string |
+| `CONNECTION_TIMEOUT` / `CONNECTION_REFUSED` | Network blocked or wrong host | Check the cluster is running and reachable |
+| `UNKNOWN` | Not classified | Read the `[Database] Details:` line in the deployment logs |
+

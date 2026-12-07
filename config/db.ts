@@ -18,17 +18,48 @@ export const updateConnectionStatus = () => {
   isConnectedToDb = mongoose.connection.readyState === 1;
 };
 
+/**
+ * Last connection failure, reduced to a short code. `/api/health` reports it so
+ * a failed cold start is explainable without access to platform logs, and
+ * without leaking credentials, hosts or stack traces.
+ */
+export type DbFailureReason =
+  | 'INVALID_URI'
+  | 'IP_NOT_ALLOWED'
+  | 'AUTH_FAILED'
+  | 'DNS_LOOKUP_FAILED'
+  | 'CONNECTION_TIMEOUT'
+  | 'CONNECTION_REFUSED'
+  | 'UNKNOWN';
+
+let lastDbFailure: DbFailureReason | null = null;
+
+export const getLastDbFailure = (): DbFailureReason | null => lastDbFailure;
+
+const classifyDbFailure = (error: unknown): DbFailureReason => {
+  const message = String((error as any)?.message || error || '');
+  if (/MongoParseError|Invalid scheme|connection string/i.test(message)) return 'INVALID_URI';
+  if (/whitelist|not allowed to access|not authorized on/i.test(message)) return 'IP_NOT_ALLOWED';
+  if (/bad auth|Authentication failed|SCRAM/i.test(message)) return 'AUTH_FAILED';
+  if (/ENOTFOUND|querySrv|getaddrinfo|EAI_AGAIN/i.test(message)) return 'DNS_LOOKUP_FAILED';
+  if (/ECONNREFUSED/i.test(message)) return 'CONNECTION_REFUSED';
+  if (/ETIMEDOUT|timed out|timeout/i.test(message)) return 'CONNECTION_TIMEOUT';
+  return 'UNKNOWN';
+};
+
 // Immediate status check on module evaluation
 updateConnectionStatus();
 
 mongoose.connection.on('connected', () => {
   updateConnectionStatus();
+  lastDbFailure = null;
   console.log('[Database] MongoDB connection established successfully.');
 });
 
 mongoose.connection.on('error', (err: any) => {
   // Without a listener an EventEmitter 'error' would crash the process, which on
   // serverless shows up as an opaque FUNCTION_INVOCATION_FAILED.
+  lastDbFailure = classifyDbFailure(err);
   console.warn('[Database] Connection error:', err?.message || err);
 });
 
@@ -101,10 +132,12 @@ export async function connectDB(): Promise<boolean> {
     });
 
     updateConnectionStatus();
+    lastDbFailure = null;
     console.log('[Database] MongoDB connection established successfully.');
     return true;
   } catch (error: any) {
     updateConnectionStatus();
+    lastDbFailure = classifyDbFailure(error);
     console.warn(`[Database] Warning: Could not connect to MongoDB.`);
     console.warn(`[Database] Details: ${error.message}`);
     console.warn('[Database] API requests requiring database will return 503 until MongoDB is connected.');
