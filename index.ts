@@ -46,8 +46,18 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 const SESSION_SECRET = process.env.SESSION_SECRET;
 const MONGODB_URI = process.env.MONGODB_URI;
-if (!SESSION_SECRET) throw new Error('SESSION_SECRET environment variable is required');
-if (!MONGODB_URI) throw new Error('MONGODB_URI environment variable is required');
+
+// Missing configuration used to throw at cold start, which Vercel surfaces only
+// as an opaque "FUNCTION_INVOCATION_FAILED" page. Collect the problems instead
+// so the API can answer with an actionable message.
+const missingConfig = [
+  !SESSION_SECRET && 'SESSION_SECRET',
+  !MONGODB_URI && 'MONGODB_URI'
+].filter(Boolean) as string[];
+
+if (missingConfig.length > 0) {
+  console.error(`[Config] Missing required environment variables: ${missingConfig.join(', ')}`);
+}
 
 // Trust proxy for Render / load balancers (required for secure cookies)
 app.set('trust proxy', 1);
@@ -93,7 +103,20 @@ app.use((req, res, next) => {
   next();
 });
 
-// 1c. Global + auth-specific rate limits
+// 1c. Configuration preflight: answer with a readable error instead of letting
+// the function crash when required environment variables are absent.
+if (missingConfig.length > 0) {
+  app.use((_req, res) => {
+    res.status(503).json({
+      success: false,
+      code: 'SERVER_MISCONFIGURED',
+      message: `Missing required environment variables: ${missingConfig.join(', ')}`,
+      missing: missingConfig
+    });
+  });
+}
+
+// 1d. Global + auth-specific rate limits
 app.use('/api', rateLimit({ windowMs: 60_000, max: 900, name: 'api' }));
 app.use('/api/auth/login', rateLimit({ windowMs: 15 * 60_000, max: 15, name: 'login', message: 'Too many sign-in attempts. Try again in 15 minutes.' }));
 app.use('/api/auth/admin-login', rateLimit({ windowMs: 15 * 60_000, max: 10, name: 'admin-login', message: 'Too many admin sign-in attempts. Try again in 15 minutes.' }));
@@ -200,7 +223,8 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     online: true,
-    dbConnected
+    dbConnected,
+    configured: missingConfig.length === 0
   });
 });
 
@@ -303,6 +327,14 @@ app.use('/api', writesGuarded(can.menu), menuRoutes); // handles /api/plans and 
 // Global 404 Handler for API
 app.use('/api/*', (req, res) => {
   res.status(404).json({ success: false, message: `API route ${req.originalUrl} not found` });
+});
+
+// Final error handler: log and answer with JSON so a thrown error does not
+// leave the serverless invocation in an undefined state.
+app.use((err: any, _req: any, res: any, _next: any) => {
+  console.error('[Server] Unhandled request error:', err?.stack || err);
+  if (res.headersSent) return;
+  res.status(500).json({ success: false, message: 'Internal server error' });
 });
 
 // Start Server

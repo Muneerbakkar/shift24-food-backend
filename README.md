@@ -62,3 +62,27 @@ and Vercel runs it as a single serverless function (Express is auto-detected, no
 - **Cold starts** add ~1s on the first request to a new instance.
 - **Cron/scheduled work** must run as Vercel Cron Jobs hitting an API route, not
   as in-process timers.
+
+## Troubleshooting
+
+### `500 FUNCTION_INVOCATION_FAILED` on every route
+
+The function crashed before handling the request — almost always configuration:
+
+1. **Environment variables missing or scoped to the wrong environment.** Open
+   Project → Settings → Environment Variables and make sure `MONGODB_URI` and
+   `SESSION_SECRET` exist for **Production** (and Preview, if used).
+2. **Redeploy after adding variables.** Existing deployments do not pick up new
+   environment variables — Deployments → ⋯ → Redeploy.
+3. Open the deployment's **View Logs**; the boot message now names any missing
+   variable, e.g. `[Config] Missing required environment variables: MONGODB_URI`.
+
+Once configured, `GET /api/health` returns:
+
+```json
+{ "status": "ok", "online": true, "dbConnected": true, "configured": true }
+```
+
+If configuration is missing, the API answers with a readable
+`503 SERVER_MISCONFIGURED` JSON body instead of the opaque platform error.
+

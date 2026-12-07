@@ -26,6 +26,12 @@ mongoose.connection.on('connected', () => {
   console.log('[Database] MongoDB connection established successfully.');
 });
 
+mongoose.connection.on('error', (err: any) => {
+  // Without a listener an EventEmitter 'error' would crash the process, which on
+  // serverless shows up as an opaque FUNCTION_INVOCATION_FAILED.
+  console.warn('[Database] Connection error:', err?.message || err);
+});
+
 mongoose.connection.on('open', () => {
   updateConnectionStatus();
 });
