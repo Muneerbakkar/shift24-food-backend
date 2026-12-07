@@ -52,6 +52,13 @@ and Vercel runs it as a single serverless function (Express is auto-detected, no
   connection is already open or opening).
 - Sessions are stored in MongoDB via `connect-mongo`, so logins survive cold
   starts.
+- The project compiles to **CommonJS** (`tsconfig.json` → `module: CommonJS`,
+  no `"type": "module"` in `package.json`). Vercel compiles TypeScript one file
+  at a time and never rewrites import paths, so an ESM build would emit
+  `import './config/db'` without an extension and crash at cold start with
+  `ERR_MODULE_NOT_FOUND`. CommonJS `require('./config/db')` resolves normally.
+  Vercel's launcher unwraps the `export default app` → `exports.default`. Keep
+  it this way unless you add `.js` extensions to every relative import.
 
 ## Serverless caveats
 
@@ -67,15 +74,19 @@ and Vercel runs it as a single serverless function (Express is auto-detected, no
 
 ### `500 FUNCTION_INVOCATION_FAILED` on every route
 
-The function crashed before handling the request — almost always configuration:
+The function crashed before handling the request. Two causes, in order of
+likelihood:
 
-1. **Environment variables missing or scoped to the wrong environment.** Open
-   Project → Settings → Environment Variables and make sure `MONGODB_URI` and
-   `SESSION_SECRET` exist for **Production** (and Preview, if used).
-2. **Redeploy after adding variables.** Existing deployments do not pick up new
-   environment variables — Deployments → ⋯ → Redeploy.
-3. Open the deployment's **View Logs**; the boot message now names any missing
-   variable, e.g. `[Config] Missing required environment variables: MONGODB_URI`.
+1. **Module loading.** If logs show
+   `Error [ERR_MODULE_NOT_FOUND]: Cannot find module '...\config\db'`, the build
+   is being emitted as ESM with extensionless relative imports. That is what
+   `"type": "module"` in `package.json` causes on Vercel — do not add it back
+   (see "How the serverless setup works").
+2. **Configuration.** Open Project → Settings → Environment Variables and make
+   sure `MONGODB_URI` and `SESSION_SECRET` exist for **Production** (and Preview,
+   if used). Existing deployments do not pick up new environment variables —
+   Deployments → ⋯ → Redeploy. The boot log names any missing variable, e.g.
+   `[Config] Missing required environment variables: MONGODB_URI`.
 
 Once configured, `GET /api/health` returns:
 
