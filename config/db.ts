@@ -40,8 +40,12 @@ mongoose.connection.on('reconnected', () => {
   console.log('[Database] MongoDB reconnected.');
 });
 
-// Periodic micro-check to guarantee isConnectedToDb is always in sync with mongoose
-setInterval(updateConnectionStatus, 1000).unref();
+// Periodic micro-check to guarantee isConnectedToDb is always in sync with mongoose.
+// Skipped on serverless where instances are frozen between requests; the connect
+// handler already updates the flag on cold start.
+if (!process.env.VERCEL) {
+  setInterval(updateConnectionStatus, 1000).unref();
+}
 
 let reconnectInterval: NodeJS.Timeout | null = null;
 function startReconnectLoop() {
@@ -64,12 +68,26 @@ function startReconnectLoop() {
       }
     } catch (_) {}
   }, 10000);
+  if (typeof reconnectInterval.unref === 'function') reconnectInterval.unref();
 }
 
 export async function connectDB(): Promise<boolean> {
   try {
     mongoose.set('strictQuery', false);
-    
+
+    // Reuse an existing connection (warm serverless invocations call this again).
+    if (mongoose.connection.readyState === 1) {
+      updateConnectionStatus();
+      return true;
+    }
+    // A connection attempt is already in flight — wait for it instead of
+    // opening a second one.
+    if (mongoose.connection.readyState === 2) {
+      await mongoose.connection.asPromise();
+      updateConnectionStatus();
+      return checkDbConnection();
+    }
+
     console.log(`[Database] Connecting to MongoDB...`);
     
     await mongoose.connect(MONGODB_URI, {

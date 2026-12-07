@@ -1,0 +1,64 @@
+# Shift24 Backend (Vercel deployment)
+
+Express API for the Shift24 meal-prep site. The app is exported from `index.ts`
+and Vercel runs it as a single serverless function (Express is auto-detected, no
+`vercel.json` needed).
+
+## Deploy to Vercel
+
+1. **Import the repo** — [vercel.com/new](https://vercel.com/new) → GitHub →
+   `Muneerbakkar/shift24-food-backend`.
+2. **Project settings**
+   - Root Directory: `./`
+   - Framework Preset: `Express` (detected automatically)
+   - Build Command / Output Directory: leave empty
+   - Node.js Version: `22.x` (from `package.json` → `engines`)
+3. **Environment variables** (Project → Settings → Environment Variables).
+   Copy the values from your local `backend/.env`:
+
+   | Variable | Notes |
+   | --- | --- |
+   | `MONGODB_URI` | **required** — Atlas connection string |
+   | `SESSION_SECRET` | **required** — long random string |
+   | `JWT_SECRET` | required for auth tokens |
+   | `NODE_ENV` | `production` |
+   | `CLIENT_URL` | comma-separated frontend origins, e.g. `https://shift24.in,https://www.shift24.in,https://shift24-food-frontend.vercel.app` |
+   | `DEFAULT_ADMIN_EMAIL`, `DEFAULT_ADMIN_PASSWORD`, `ADMIN_KEY` | admin bootstrap |
+   | `EMAIL_SERVICE`, `EMAIL_USER`, `EMAIL_PASS` | transactional email |
+   | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | payments |
+   | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `CLOUDINARY_FOLDER` | menu image uploads |
+   | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | web push |
+   | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | OTP SMS (or Fast2SMS below) |
+   | `FAST2SMS_API_KEY`, `FAST2SMS_OTP_TEMPLATE_ID`, `SMS_SENDER_ID` | OTP SMS (India) |
+   | `OTP_SECRET` | hashes stored OTP codes (defaults to `JWT_SECRET`) |
+
+   Do **not** set `PORT` — Vercel manages the listener.
+4. **MongoDB Atlas → Network Access** — add `0.0.0.0/0` (Vercel functions use
+   dynamic egress IPs). Restricting to fixed IPs requires a Vercel static-IP
+   add-on.
+5. **Deploy**, then check `https://<project>.vercel.app/api/health` returns
+   `{ "status": "ok", "dbConnected": true }`.
+6. **Point the frontend at it** — in the frontend Vercel project set
+   `VITE_API_BASE_URL=https://<project>.vercel.app/api` and redeploy. A custom
+   domain such as `https://api.shift24.in/api` works too (add the domain to the
+   backend project and to CORS via `CLIENT_URL`/`ALLOWED_ORIGINS`).
+
+## How the serverless setup works
+
+- `index.ts` always exports the Express app.
+- On Vercel (`VERCEL=1`) the long-running `app.listen` server is skipped.
+- A middleware connects MongoDB before the first request and reuses the
+  connection across warm invocations (`config/db.ts` returns early when the
+  connection is already open or opening).
+- Sessions are stored in MongoDB via `connect-mongo`, so logins survive cold
+  starts.
+
+## Serverless caveats
+
+- **Rate limiting** is in-memory per function instance, so limits are best-effort
+  under heavy concurrency. Move to Redis/Upstash if strict limits are needed.
+- **Request body limit** is 4.5 MB on Vercel. Menu images are downscaled in the
+  browser before upload (~150–400 KB), so this is fine.
+- **Cold starts** add ~1s on the first request to a new instance.
+- **Cron/scheduled work** must run as Vercel Cron Jobs hitting an API route, not
+  as in-process timers.

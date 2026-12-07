@@ -31,6 +31,7 @@ import { rateLimit } from './middleware/rateLimit';
 import { requireAuth, requireAdmin, requirePermission, requireStaff } from './middleware/auth';
 import { getSmsProvider } from './services/smsService';
 import { createRazorpayOrder, verifyRazorpayPayment, getRazorpayKey } from './controllers/paymentController';
+import mongoose from 'mongoose';
 
 import path from 'path';
 
@@ -112,7 +113,29 @@ app.use(cookieParser());
 // Activity log: records every state-changing API call (POST/PUT/PATCH/DELETE)
 app.use(activityLogger);
 
-import mongoose from 'mongoose';
+// 2b. Serverless database gate.
+// On Vercel the app is invoked per request with no long-running listener, so the
+// connection is established lazily on the first request and then reused across
+// warm invocations. Awaiting it here guarantees the session store and every
+// controller see a live MongoDB connection.
+const isServerless = Boolean(process.env.VERCEL);
+let dbReadyPromise: Promise<boolean> | null = null;
+
+app.use(async (_req, res, next) => {
+  if (!isServerless || mongoose.connection.readyState === 1) return next();
+  if (!dbReadyPromise) {
+    dbReadyPromise = connectDB().then((ok) => {
+      if (!ok) dbReadyPromise = null; // allow a retry on the next request
+      return ok;
+    });
+  }
+  try {
+    await dbReadyPromise;
+  } catch {
+    dbReadyPromise = null;
+  }
+  next();
+});
 
 // Prevent background network errors from crashing the server
 process.on('unhandledRejection', (reason: any) => {
@@ -303,6 +326,10 @@ async function startServer() {
   });
 }
 
-startServer();
+// Serverless platforms (Vercel) invoke the exported app per request, so only
+// start a long-running listener when running as a normal server process.
+if (!process.env.VERCEL) {
+  startServer();
+}
 
 export default app;
