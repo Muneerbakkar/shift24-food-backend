@@ -160,12 +160,9 @@ export const getWeeklyMenu = async (req: Request, res: Response) => {
     const query: any = {};
 
     if (planId && planId !== 'all') {
-      const p = String(planId).toLowerCase().trim();
-      if (p === 'healthy-food' || p === 'balance' || p === 'healthy_food') {
-        query.planId = { $in: ['healthy-food', 'balance', 'healthy_food'] };
-      } else {
-        query.planId = p;
-      }
+      // Menus are per plan. Aliasing "balance"/"healthy-food" here made two
+      // goals read the same dish set, so the filter is exact.
+      query.planId = String(planId).toLowerCase().trim();
     }
     if (day) {
       query.day = Number(day);
