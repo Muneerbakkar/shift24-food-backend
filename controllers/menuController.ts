@@ -4,6 +4,26 @@ import { Plan } from '../models/Plan';
 import { MenuItem } from '../models/MenuItem';
 import { isConnectedToDb } from '../config/db';
 
+// The menu is global: every plan serves the same dishes. It is stored under a
+// reserved planId so deleting or renaming a plan never orphans the menu.
+export const SHARED_MENU_PLAN_ID = 'shared';
+
+const normalizeVariants = (variants: any) => {
+  if (!Array.isArray(variants)) return [];
+  return variants
+    .map((v: any) => ({
+      label: String(v?.label || '').trim(),
+      calories: String(v?.calories || '').trim(),
+      protein: String(v?.protein || '').trim(),
+      carbs: String(v?.carbs || '').trim(),
+      fat: String(v?.fat || '').trim(),
+      fiber: String(v?.fiber || '').trim(),
+      description: String(v?.description || '').trim()
+    }))
+    .filter(v => v.label && v.calories)
+    .slice(0, 8);
+};
+
 const sortDurationOptions = (opts: any) => {
   if (!Array.isArray(opts)) return opts;
   return [...opts].sort((a: any, b: any) => (Number(a.days) || 0) - (Number(b.days) || 0));
@@ -156,14 +176,11 @@ export const getWeeklyMenu = async (req: Request, res: Response) => {
       return res.status(503).json({ success: false, message: 'MongoDB database is not connected' });
     }
 
-    const { planId, day, mealType } = req.query;
+    const { day, mealType } = req.query;
     const query: any = {};
 
-    if (planId && planId !== 'all') {
-      // Menus are per plan. Aliasing "balance"/"healthy-food" here made two
-      // goals read the same dish set, so the filter is exact.
-      query.planId = String(planId).toLowerCase().trim();
-    }
+    // One shared menu for every plan. `planId` is accepted for old links but
+    // intentionally does not partition the catalog.
     if (day) {
       query.day = Number(day);
     }
@@ -185,7 +202,6 @@ export const saveMenuItem = async (req: Request, res: Response) => {
     }
 
     const { 
-      planId = 'balance', 
       day, 
       mealType, 
       name, 
@@ -195,6 +211,8 @@ export const saveMenuItem = async (req: Request, res: Response) => {
       carbs, 
       fat, 
       fiber,
+      optionLabel,
+      variants,
       benefits, 
       image,
       images,
@@ -206,21 +224,12 @@ export const saveMenuItem = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: 'Day, mealType, and food name are required' });
     }
 
-    const normalizedPlanId = String(planId).trim().toLowerCase();
     const normalizedMealType = String(mealType).trim().toLowerCase() as 'breakfast' | 'lunch' | 'dinner';
 
-    // A dish must belong to a plan that exists, otherwise it becomes an orphan row
-    // that no plan screen or customer menu can ever show.
-    const planExists = await Plan.exists({ planId: normalizedPlanId });
-    if (!planExists) {
-      return res.status(400).json({
-        success: false,
-        message: `No meal plan exists with id "${normalizedPlanId}". Create or select a real plan before assigning dishes to it.`
-      });
-    }
-
     const itemObj = {
-      planId: normalizedPlanId,
+      // Always stored in the one shared catalog, regardless of which plan tab
+      // an older admin screen may have sent.
+      planId: SHARED_MENU_PLAN_ID,
       day: Number(day),
       mealType: normalizedMealType,
       name: String(name).trim(),
@@ -230,6 +239,8 @@ export const saveMenuItem = async (req: Request, res: Response) => {
       carbs: carbs ? String(carbs).trim() : '40g',
       fat: fat ? String(fat).trim() : '15g',
       fiber: fiber ? String(fiber).trim() : '',
+      optionLabel: String(optionLabel || '').trim(),
+      variants: normalizeVariants(variants),
       benefits: Array.isArray(benefits) ? benefits : typeof benefits === 'string' ? benefits.split(',').map((b: string) => b.trim()).filter(Boolean) : [],
       image: image ? String(image).trim() : '',
       // Gallery images (the cover stays in `image`); order is what the admin panel shows.
@@ -241,7 +252,7 @@ export const saveMenuItem = async (req: Request, res: Response) => {
     };
 
     const saved = await MenuItem.findOneAndUpdate(
-      { planId: normalizedPlanId, day: Number(day), mealType: normalizedMealType },
+      { planId: SHARED_MENU_PLAN_ID, day: Number(day), mealType: normalizedMealType },
       itemObj,
       { new: true, upsert: true }
     );
@@ -259,13 +270,21 @@ export const updateMenuItem = async (req: Request, res: Response) => {
     }
 
     const { day, mealType } = req.params;
-    const { planId = 'balance', ...updateData } = req.body;
-    const normalizedPlanId = String(planId).trim().toLowerCase();
+    const { optionLabel, variants, ...updateData } = req.body;
     const normalizedMealType = String(mealType).trim().toLowerCase();
 
+    const updateFields: any = {
+      ...updateData,
+      planId: SHARED_MENU_PLAN_ID,
+      day: Number(day),
+      mealType: normalizedMealType
+    };
+    if (optionLabel !== undefined) updateFields.optionLabel = String(optionLabel || '').trim();
+    if (variants !== undefined) updateFields.variants = normalizeVariants(variants);
+
     const updated = await MenuItem.findOneAndUpdate(
-      { planId: normalizedPlanId, day: Number(day), mealType: normalizedMealType },
-      { planId: normalizedPlanId, day: Number(day), mealType: normalizedMealType, ...updateData },
+      { planId: SHARED_MENU_PLAN_ID, day: Number(day), mealType: normalizedMealType },
+      updateFields,
       { new: true, upsert: true }
     );
 
@@ -282,15 +301,14 @@ export const deleteMenuItem = async (req: Request, res: Response) => {
     }
 
     const { id } = req.params;
-    const { planId, day, mealType } = req.query;
+    const { day, mealType } = req.query;
 
-    const normalizedPlanId = planId ? String(planId).trim().toLowerCase() : undefined;
     const normalizedMealType = mealType ? String(mealType).trim().toLowerCase() : undefined;
 
     if (id && id !== 'undefined' && mongoose.isValidObjectId(id)) {
       await MenuItem.findByIdAndDelete(id);
-    } else if (normalizedPlanId && day && normalizedMealType) {
-      await MenuItem.deleteOne({ planId: normalizedPlanId, day: Number(day), mealType: normalizedMealType });
+    } else if (day && normalizedMealType) {
+      await MenuItem.deleteOne({ planId: SHARED_MENU_PLAN_ID, day: Number(day), mealType: normalizedMealType });
     }
 
     return res.json({ success: true, message: 'Menu food item removed successfully' });

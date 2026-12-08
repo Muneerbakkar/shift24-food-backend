@@ -11,6 +11,16 @@ export interface IIngredientItem {
   price: number;
 }
 
+export interface IMenuVariant {
+  label: string;
+  calories: string;
+  protein: string;
+  carbs: string;
+  fat: string;
+  fiber?: string;
+  description?: string;
+}
+
 export interface IMenuItem {
   planId: string;
   day: number;
@@ -22,6 +32,8 @@ export interface IMenuItem {
   carbs?: string;
   fat?: string;
   fiber?: string;
+  optionLabel?: string;
+  variants?: IMenuVariant[];
   benefits?: string[];
   image?: string;
   images?: string[];
@@ -42,6 +54,19 @@ const MenuItemSchema = new Schema<IMenuItem>({
   carbs: { type: String, default: '40g' },
   fat: { type: String, default: '15g' },
   fiber: { type: String, default: '' },
+  optionLabel: { type: String, default: '' },
+  variants: {
+    type: [{
+      label: { type: String, required: true },
+      calories: { type: String, required: true },
+      protein: { type: String, default: '' },
+      carbs: { type: String, default: '' },
+      fat: { type: String, default: '' },
+      fiber: { type: String, default: '' },
+      description: { type: String, default: '' }
+    }],
+    default: []
+  },
   benefits: { type: [String], default: [] },
   image: { type: String, default: '' },
   images: { type: [String], default: [] },
