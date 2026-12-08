@@ -4,10 +4,6 @@ import { Plan } from '../models/Plan';
 import { MenuItem } from '../models/MenuItem';
 import { isConnectedToDb } from '../config/db';
 
-// The menu is global: every plan serves the same dishes. It is stored under a
-// reserved planId so deleting or renaming a plan never orphans the menu.
-export const SHARED_MENU_PLAN_ID = 'shared';
-
 const normalizeVariants = (variants: any) => {
   if (!Array.isArray(variants)) return [];
   return variants
@@ -176,11 +172,14 @@ export const getWeeklyMenu = async (req: Request, res: Response) => {
       return res.status(503).json({ success: false, message: 'MongoDB database is not connected' });
     }
 
-    const { day, mealType } = req.query;
+    const { planId, day, mealType } = req.query;
     const query: any = {};
 
-    // One shared menu for every plan. `planId` is accepted for old links but
-    // intentionally does not partition the catalog.
+    // Menus are per plan. The exact planId is used so one goal can never read
+    // another goal's dishes.
+    if (planId && planId !== 'all') {
+      query.planId = String(planId).toLowerCase().trim();
+    }
     if (day) {
       query.day = Number(day);
     }
@@ -202,6 +201,7 @@ export const saveMenuItem = async (req: Request, res: Response) => {
     }
 
     const { 
+      planId,
       day, 
       mealType, 
       name, 
@@ -220,16 +220,25 @@ export const saveMenuItem = async (req: Request, res: Response) => {
       ingredients
     } = req.body;
 
-    if (!day || !mealType || !name) {
-      return res.status(400).json({ success: false, message: 'Day, mealType, and food name are required' });
+    if (!planId || !day || !mealType || !name) {
+      return res.status(400).json({ success: false, message: 'Plan, day, mealType, and food name are required' });
     }
 
+    const normalizedPlanId = String(planId).trim().toLowerCase();
     const normalizedMealType = String(mealType).trim().toLowerCase() as 'breakfast' | 'lunch' | 'dinner';
 
+    // A dish must belong to a plan that exists, otherwise it becomes an orphan
+    // row that no plan screen or customer menu can ever show.
+    const planExists = await Plan.exists({ planId: normalizedPlanId });
+    if (!planExists) {
+      return res.status(400).json({
+        success: false,
+        message: `No meal plan exists with id "${normalizedPlanId}". Create or select a real plan before assigning dishes to it.`
+      });
+    }
+
     const itemObj = {
-      // Always stored in the one shared catalog, regardless of which plan tab
-      // an older admin screen may have sent.
-      planId: SHARED_MENU_PLAN_ID,
+      planId: normalizedPlanId,
       day: Number(day),
       mealType: normalizedMealType,
       name: String(name).trim(),
@@ -252,7 +261,7 @@ export const saveMenuItem = async (req: Request, res: Response) => {
     };
 
     const saved = await MenuItem.findOneAndUpdate(
-      { planId: SHARED_MENU_PLAN_ID, day: Number(day), mealType: normalizedMealType },
+      { planId: normalizedPlanId, day: Number(day), mealType: normalizedMealType },
       itemObj,
       { new: true, upsert: true }
     );
@@ -270,12 +279,26 @@ export const updateMenuItem = async (req: Request, res: Response) => {
     }
 
     const { day, mealType } = req.params;
-    const { optionLabel, variants, ...updateData } = req.body;
+    const { planId, optionLabel, variants, ...updateData } = req.body;
     const normalizedMealType = String(mealType).trim().toLowerCase();
+
+    if (!planId) {
+      return res.status(400).json({ success: false, message: 'Plan is required' });
+    }
+
+    const normalizedPlanId = String(planId).trim().toLowerCase();
+
+    const planExists = await Plan.exists({ planId: normalizedPlanId });
+    if (!planExists) {
+      return res.status(400).json({
+        success: false,
+        message: `No meal plan exists with id "${normalizedPlanId}".`
+      });
+    }
 
     const updateFields: any = {
       ...updateData,
-      planId: SHARED_MENU_PLAN_ID,
+      planId: normalizedPlanId,
       day: Number(day),
       mealType: normalizedMealType
     };
@@ -283,7 +306,7 @@ export const updateMenuItem = async (req: Request, res: Response) => {
     if (variants !== undefined) updateFields.variants = normalizeVariants(variants);
 
     const updated = await MenuItem.findOneAndUpdate(
-      { planId: SHARED_MENU_PLAN_ID, day: Number(day), mealType: normalizedMealType },
+      { planId: normalizedPlanId, day: Number(day), mealType: normalizedMealType },
       updateFields,
       { new: true, upsert: true }
     );
@@ -301,14 +324,21 @@ export const deleteMenuItem = async (req: Request, res: Response) => {
     }
 
     const { id } = req.params;
-    const { day, mealType } = req.query;
+    const { planId, day, mealType } = req.query;
 
+    const normalizedPlanId = planId ? String(planId).trim().toLowerCase() : undefined;
     const normalizedMealType = mealType ? String(mealType).trim().toLowerCase() : undefined;
 
     if (id && id !== 'undefined' && mongoose.isValidObjectId(id)) {
-      await MenuItem.findByIdAndDelete(id);
-    } else if (day && normalizedMealType) {
-      await MenuItem.deleteOne({ planId: SHARED_MENU_PLAN_ID, day: Number(day), mealType: normalizedMealType });
+      // When a plan is supplied, keep the delete scoped to that plan so a stale
+      // id can never remove another plan's dish.
+      if (normalizedPlanId) {
+        await MenuItem.findOneAndDelete({ _id: id, planId: normalizedPlanId });
+      } else {
+        await MenuItem.findByIdAndDelete(id);
+      }
+    } else if (normalizedPlanId && day && normalizedMealType) {
+      await MenuItem.deleteOne({ planId: normalizedPlanId, day: Number(day), mealType: normalizedMealType });
     }
 
     return res.json({ success: true, message: 'Menu food item removed successfully' });
